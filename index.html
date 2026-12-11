@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fff5fb">
+  <meta name="description" content="Explora el barrio de HeartCity, conoce a sus vecinos y prepara tus propias recetas.">
+  <title>HeartCity · Barrio Corazón</title>
+  <link rel="icon" href="assets/heart.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="game.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <button class="brand" data-view="city" aria-label="HeartCity, volver a la ciudad">
+        <span class="brand-icon" data-icon="heart"></span>
+        <span>Heart<span>City</span></span>
+      </button>
+      <div class="top-actions">
+        <div class="status-pill season"><span data-icon="sun"></span><span>Día <b id="day">1</b><span class="season-name"> · Primavera</span></span></div>
+        <div class="status-pill money"><span data-icon="coin"></span><strong id="money">120</strong><span class="currency">coras</span></div>
+        <span class="top-divider"></span>
+        <button class="icon-button" id="sound" aria-label="Activar sonido" aria-pressed="false" title="Sonido"><span data-icon="mute"></span></button>
+        <button class="icon-button" data-view="help" aria-label="Ver controles" title="Controles"><span data-icon="help"></span></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div class="page-heading">
+      <div>
+        <h1><span id="district-title">Barrio Corazón</span><span class="title-spark" aria-hidden="true" data-icon="sparkle"></span></h1>
+      </div>
+      <button class="secondary friends-button" data-view="friends" aria-label="Jugar con amigos"><span data-icon="friends"></span><span class="friends-full">Jugar con amigos</span><span class="friends-short" aria-hidden="true">Amigos</span></button>
+    </div>
+    <div class="district-row"><nav id="districts" class="district-tabs" aria-label="Barrios"></nav><button class="mood-button" data-view="mood" aria-label="Luz y música"><span id="mood-icon" data-icon="sun"></span><span id="mood-label">Luz y música</span></button></div>
+    <div class="game-layout">
+      <section class="game-card" aria-label="Mapa jugable">
+        <div class="game-viewport" id="viewport">
+          <canvas id="world" width="960" height="580" aria-label="Ciudad en pixel art. Usa WASD o toca el mapa para caminar."></canvas>
+          <div class="mood-veil" aria-hidden="true"></div>
+          <div class="world-overlay" id="world-overlay"></div>
+          <div class="map-top">
+            <div class="location-chip"><span data-icon="pin"></span><span id="location">Plaza de las Flores</span></div>
+            <button class="map-button" id="fullscreen" aria-label="Pantalla completa" title="Pantalla completa"><span data-icon="expand"></span></button>
+          </div>
+          <div class="world-action" id="world-action" hidden>
+            <button id="interact" type="button"><kbd>E</kbd><span id="action-text">Hablar con Lulú</span></button>
+          </div>
+          <div class="toast" id="toast" role="status" hidden></div>
+          <div class="touch-controls" aria-label="Controles táctiles">
+            <div class="dpad">
+              <button data-dir="up" aria-label="Mover arriba">↑</button>
+              <button data-dir="left" aria-label="Mover izquierda">←</button>
+              <button data-dir="down" aria-label="Mover abajo">↓</button>
+              <button data-dir="right" aria-label="Mover derecha">→</button>
+            </div>
+            <button class="prank-touch" id="touch-prank" aria-label="Lanzar confeti"><span data-icon="confetti"></span></button>
+          </div>
+        </div>
+        <div class="controls-strip">
+          <div class="keyboard-controls">
+            <span class="control-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Moverte</span></span>
+            <span class="control-group"><kbd>E</kbd><span>Interactuar</span></span>
+            <span class="control-group"><kbd>F</kbd><span>Confeti</span></span>
+          </div>
+          <div class="touch-hint"><span data-icon="pin"></span> Toca el mapa para caminar</div>
+          <span class="saved"><span></span> Partida guardada</span>
+        </div>
+      </section>
+
+      <aside class="diary" aria-label="Diario del barrio">
+        <div class="diary-heading"><span class="diary-icon" data-icon="book"></span><h2>Mi diario</h2><button class="diary-all" data-view="journal" aria-label="Abrir cuaderno">Ver todo</button></div>
+        <div class="diary-body">
+          <div class="section-label">ENCARGO ACTIVO</div>
+          <div id="quest"></div>
+          <div class="section-label neighbors-label">VECINOS <span id="neighbor-count">0 / 3</span></div>
+          <div id="neighbors" class="neighbors"></div>
+        </div>
+        <button type="button" class="collection-shortcut" data-view="journal" data-journal="collection"><span data-icon="shell"></span><span>Colección</span><strong id="collection-progress">0 / 39</strong></button>
+        <div class="diary-tip"><span data-icon="sparkle"></span><span id="diary-tip">Habla con los vecinos y regálales algo que les guste para ganar amistad.</span></div>
+      </aside>
+    </div>
+
+    <nav class="game-nav" aria-label="Menú del juego">
+      <button data-view="city" class="nav-button active" aria-current="page"><span class="nav-icon" data-icon="map"></span><span>Ciudad</span></button>
+      <button data-view="kitchen" class="nav-button"><span class="nav-icon peach" data-icon="chef"></span><span>Cocina</span></button>
+      <button data-view="editor" class="nav-button"><span class="nav-icon lilac" data-icon="person"></span><span>Personaje</span></button>
+      <button data-view="home" class="nav-button"><span class="nav-icon golden" data-icon="house"></span><span>Mi casa</span></button>
+      <button data-view="bag" class="nav-button"><span class="nav-icon mint" data-icon="bag"></span><span>Inventario</span></button>
+      <button data-view="journal" class="nav-button"><span class="nav-icon lilac" data-icon="book"></span><span>Cuaderno</span></button>
+    </nav>
+    <footer class="footer"><span data-icon="heart"></span> HeartCity <span class="footer-dot" aria-hidden="true">·</span> Primavera en el barrio</footer>
+  </main>
+
+  <dialog id="dialog">
+    <div class="modal-heading"><div><span id="modal-icon" class="modal-icon"></span><h2 id="modal-title"></h2></div><button class="icon-button close-button" id="close-dialog" aria-label="Cerrar">×</button></div>
+    <div class="modal-body" id="modal-body"></div>
+  </dialog>
+</body>
+</html>
