@@ -97,7 +97,7 @@ async function handleRoom(path,request,response) {
 async function staticFile(path,request,response) {
   if (!['GET','HEAD'].includes(request.method)) { response.writeHead(405).end(); return; }
   const filename=path==='/'?'index.html':path.slice(1);
-  const allowed=/^(index\.html|HeartCity\.html|styles\.css|(?:data|game|world|expansion|activities|sound)\.js|heartcity\.zip|assets\/[a-z0-9-]+\.(png|webp|woff2))$/;
+  const allowed=/^(index\.html|HeartCity\.html|styles\.css|(?:data|game|world|expansion|activities|sound|editor-viewport)\.js|heartcity\.zip|assets\/[a-z0-9-]+\.(png|webp|woff2))$/;
   if (!allowed.test(filename)) { response.writeHead(404).end('Página no encontrada'); return; }
   const location=new URL(filename,ROOT);
   let file;

@@ -3,6 +3,7 @@ import { createWorld, asset } from './world.js';
 import { districts, fishing, markets, moods } from './expansion.js';
 import { createActivities } from './activities.js';
 import { makeMusic } from './sound.js';
+import { mountEditorViewport } from './editor-viewport.js';
 
 const $ = (selector,root=document) => root.querySelector(selector);
 const $$ = (selector,root=document) => [...root.querySelectorAll(selector)];
@@ -42,7 +43,9 @@ let layerCanvases = {};
 let editorReady = false;
 let editorSession = 0;
 let presetChange = 0;
-let undo = {};
+const editorUndo = [];
+const editorCamera = { scale: 1, x: .5, y: .5 };
+let cancelEditorGesture;
 let roomItem = -1;
 let kitchenTab = 'recipes';
 let recipeCategory='Todos';
@@ -188,8 +191,9 @@ function changeView(next, option) {
     return;
   }
   if (document.fullscreenElement=== $('#viewport')) document.exitFullscreen().catch(()=>{});
-  if (view==='editor' && next!=='editor' && editorReady) editorSession++;
+  if (view==='editor' && next!=='editor') leaveEditor();
   view=next;
+  dialog.classList.toggle('editor-dialog',next==='editor');
   if (next==='npc') currentNpc=option;
   if (markets[next]) shopTab=option ?? 'ingredients';
   if (next==='kitchen') kitchenTab=option ?? 'recipes';
@@ -229,10 +233,11 @@ dialog.addEventListener('click',event=>{
 });
 dialog.addEventListener('close',()=>{
   if (dialog.open) return;
+  if (view==='editor') leaveEditor();
   view='city';
+  dialog.classList.remove('editor-dialog');
   activities.enter('city');
   run=null;
-  if (editorReady) editorSession++;
   world.setPaused(false);
   setNav();
 });
@@ -605,91 +610,195 @@ function updateAvatar() {
   world.setAvatar(canvas);
 }
 
+function leaveEditor() {
+  cancelEditorGesture?.();
+  cancelEditorGesture=undefined;
+  if (editorReady) editorSession++;
+}
+
 function drawEditor() {
   const canvas=$('#pixel-editor');
-  if (!canvas) return;
-  const context=canvas.getContext('2d');
+  const preview=$('#studio-avatar');
+  if (!canvas || !preview) return;
+  const context=canvas.getContext('2d'), avatar=preview.getContext('2d');
   context.clearRect(0,0,128,128);
+  avatar.clearRect(0,0,128,128);
   for (const [id,layer] of Object.entries(layerCanvases)) {
     if (!solo || id===editorLayer) context.drawImage(layer,0,0);
+    avatar.drawImage(layer,0,0);
   }
 }
-function commitArt() {
-  state.art[editorLayer]=layerCanvases[editorLayer].toDataURL();
+
+function captureArt(ids) {
+  return ids.map(id=>({
+    id,
+    pixels:layerCanvases[id].getContext('2d').getImageData(0,0,128,128),
+  }));
+}
+
+function restoreArt(snapshots) {
+  for (const {id,pixels} of snapshots) {
+    layerCanvases[id].getContext('2d').putImageData(pixels,0,0);
+  }
+}
+
+function saveArt(snapshots) {
+  for (const {id} of snapshots) state.art[id]=layerCanvases[id].toDataURL();
   writeSave();
   updateAvatar();
+  drawEditor();
+  $('[data-action="undo"]',body).disabled=editorUndo.length===0;
 }
-function snapshotLayer() {
-  const snapshots=undo[editorLayer] ??= [];
-  snapshots.push(layerCanvases[editorLayer].getContext('2d').getImageData(0,0,128,128));
-  if (snapshots.length>20) snapshots.shift();
-  const control=$('[data-action="undo"]',body);
-  if (control) control.disabled=false;
+
+function rememberArt(snapshots) {
+  editorUndo.push(snapshots);
+  if (editorUndo.length>20) editorUndo.shift();
+  saveArt(snapshots);
+}
+
+function studioNotice(message) {
+  $('#studio-notice').textContent=message;
+}
+
+function setEditorTool(tool) {
+  editorTool=tool;
+  $('#pixel-viewport').dataset.tool=tool;
+  for (const control of $$('[data-action^="tool:"]',body)) {
+    control.setAttribute('aria-pressed',String(control.dataset.action==='tool:'+tool));
+  }
+}
+
+function setEditorColor(color) {
+  editorColor=color;
+  $('#custom-color').value=color;
+  for (const control of $$('.studio-palette button',body)) {
+    control.setAttribute('aria-pressed',String(control.dataset.action==='color:'+color));
+  }
+  if (editorTool!=='brush') setEditorTool('brush');
 }
 
 function renderEditor() {
+  cancelEditorGesture?.();
   if (!editorReady) { body.innerHTML='<p>Preparando tu personaje…</p>'; return; }
-  const tabs=Object.entries(layerNames).map(([id,label])=>'<button data-action="layer:'+id+'" aria-pressed="'+(id===editorLayer)+'">'+label+'</button>').join('');
-  const tools=[['brush','Lápiz'],['erase','Borrador']].map(([id,label])=>'<button data-action="tool:'+id+'" aria-pressed="'+(id===editorTool)+'">'+label+'</button>').join('');
-  body.innerHTML='<div class="tabs">'+tabs+'</div><div class="editor-layout"><div><div class="pixel-wrap'+(grid?' grid-on':'')+'"><canvas id="pixel-editor" width="128" height="128" aria-label="Lienzo de dibujo de 128 por 128 píxeles"></canvas></div><p class="form-note">128 × 128 px · '+layerNames[editorLayer]+'</p></div><div><label class="field">Nombre <input id="avatar-name" maxlength="20" value="'+escapeHtml(state.name)+'"></label><h3 class="section-heading">Herramientas</h3><div class="tabs">'+tools+button('Deshacer','undo','secondary',!undo[editorLayer]?.length)+'</div>'+
-    '<label class="field">Tamaño del trazo <select id="editor-size">'+[1,2,4,8].map(n=>'<option value="'+n+'"'+(editorSize===n?' selected':'')+'>'+n+' px</option>').join('')+'</select></label>'+
-    '<div class="palette">'+colors.map(color=>'<button type="button" aria-label="Color '+color+'" data-action="color:'+color+'" style="background:'+color+'" aria-pressed="'+(editorColor===color)+'"></button>').join('')+'<input id="custom-color" type="color" aria-label="Elegir un color" value="'+editorColor+'"></div>'+
-    '<div class="tabs"><button data-action="solo" aria-pressed="'+solo+'">Solo capa</button><button data-action="grid" aria-pressed="'+grid+'">Cuadrícula</button></div>'+
-    '<div class="field">Plantillas <div class="tabs">'+Object.entries(presets[editorLayer]).map(([id,label])=>button(label,'preset:'+id)).join('')+button('Vaciar capa','clear-layer')+'</div></div></div></div>';
+  const layerLabel=layerNames[editorLayer];
+  const layers=Object.entries(layerNames).map(([id,label])=>'<button type="button" data-action="layer:'+id+'" aria-pressed="'+(id===editorLayer)+'">'+label+'</button>').join('');
+  const tools=[['brush','Lápiz','editor-pencil'],['erase','Borrador','editor-eraser'],['pan','Mover','editor-move']]
+    .map(([id,label,image])=>'<button type="button" data-action="tool:'+id+'" aria-pressed="'+(id===editorTool)+'">'+icon(image)+label+'</button>').join('');
+  const swatches=colors.map(color=>'<button type="button" aria-label="Color '+color+'" data-action="color:'+color+'" style="--swatch:'+color+'" aria-pressed="'+(editorColor===color)+'"></button>').join('');
+  const templates=Object.entries(presets[editorLayer]).map(([id,label])=>button(label,'preset:'+id)).join('');
+  body.innerHTML=`
+    <div class="studio-layers" role="group" aria-label="Capas">
+      <span class="studio-layers-label">${icon('editor-layers')} <span>Capas</span></span>
+      <div class="studio-layer-buttons">${layers}</div>
+    </div>
+    <div class="studio-layout">
+      <section class="studio-workbench" aria-label="Área de dibujo">
+        <div class="studio-board-head">
+          <div><h3>${layerLabel}</h3><small>128 × 128 px</small></div>
+          <div class="studio-view-buttons">
+            <button type="button" data-action="grid" aria-pressed="${grid}">${icon('editor-grid')} Cuadrícula</button>
+            <button type="button" data-action="solo" aria-pressed="${solo}">Solo capa</button>
+          </div>
+        </div>
+        <div class="studio-toolbar">
+          <div class="studio-tools" role="group" aria-label="Herramientas de dibujo">${tools}</div>
+          ${button(icon('editor-undo')+'Deshacer','undo','studio-undo',editorUndo.length===0)}
+        </div>
+        <div class="studio-palette studio-quick-colors" role="group" aria-label="Paleta de colores">${swatches}</div>
+        <div class="studio-board">
+          <div class="pixel-wrap" id="pixel-viewport" tabindex="0" role="group" data-tool="${editorTool}"
+            aria-label="Lienzo del personaje" aria-describedby="studio-zoom-help">
+            <div class="pixel-stage${grid?' grid-on':''}">
+              <canvas id="pixel-editor" width="128" height="128" aria-label="Dibujo de 128 por 128 píxeles"></canvas>
+            </div>
+          </div>
+        </div>
+        <div class="studio-bottom-bar">
+          <div class="studio-zoom" role="group" aria-label="Zoom del lienzo">
+            <button type="button" data-zoom="out" aria-label="Alejar">−</button>
+            <output aria-label="Nivel de zoom">1×</output>
+            <button type="button" data-zoom="in" aria-label="Acercar">+</button>
+            <button type="button" data-zoom="reset">Ajustar</button>
+          </div>
+          <button type="button" class="studio-clear" data-action="clear-art" title="Borra todas las capas. Puedes deshacerlo.">
+            ${icon('editor-bin')} Borrar todo
+          </button>
+        </div>
+        <p id="studio-zoom-help" class="studio-hint">Usa la rueda o pellizca para ampliar. Con Mover puedes desplazar el lienzo.</p>
+        <p id="studio-notice" class="studio-notice" role="status"></p>
+      </section>
+      <div class="studio-sidebar">
+        <section class="studio-panel studio-preview">
+          <div class="studio-avatar-frame">
+            <canvas id="studio-avatar" width="128" height="128" aria-label="Vista previa del personaje completo"></canvas>
+          </div>
+          <div>
+            <h3>Vista previa</h3>
+            <label class="field">Nombre <input id="avatar-name" maxlength="20" value="${escapeHtml(state.name)}"></label>
+          </div>
+        </section>
+        <section class="studio-panel">
+          <div class="studio-colors-heading"><h3>Colores</h3>
+            <input id="custom-color" type="color" aria-label="Elegir un color personalizado" title="Color personalizado" value="${editorColor}">
+          </div>
+          <div class="studio-palette" role="group" aria-label="Paleta de colores">${swatches}</div>
+          <label class="field">Tamaño del trazo
+            <select id="editor-size">${[1,2,4,8].map(n=>'<option value="'+n+'"'+(editorSize===n?' selected':'')+'>'+n+' px</option>').join('')}</select>
+          </label>
+        </section>
+        <section class="studio-panel">
+          <h3>Plantillas de ${layerLabel.toLowerCase()}</h3>
+          <div class="studio-template-list">${templates}${button('Vaciar capa','clear-layer')}</div>
+        </section>
+      </div>
+    </div>`;
   $('#avatar-name').addEventListener('change',event=>{
     state.name=event.target.value.trim() || 'Tú';
     event.target.value=state.name;
     writeSave();
   });
   $('#editor-size').addEventListener('change',event=>{editorSize=Number(event.target.value);});
-  $('#custom-color').addEventListener('input',event=>{
-    editorColor=event.target.value;
-    editorTool='brush';
-    for (const button of $$('.palette button',body)) button.setAttribute('aria-pressed',String(button.dataset.action==='color:'+editorColor));
-    for (const button of $$('[data-action^="tool:"]',body)) button.setAttribute('aria-pressed',String(button.dataset.action==='tool:brush'));
-  });
+  $('#custom-color').addEventListener('input',event=>setEditorColor(event.target.value));
   drawEditor();
-  setupStroke($('#pixel-editor'));
+  setupEditorDrawing();
 }
 
-function setupStroke(canvas) {
-  let last=null, pointer=null;
-  const context=layerCanvases[editorLayer].getContext('2d');
-  const within=(value)=>Math.max(0,Math.min(127,Math.floor(value)));
-  function point(event) {
-    const rect=canvas.getBoundingClientRect();
-    return {x:within((event.clientX-rect.left)/rect.width*128),y:within((event.clientY-rect.top)/rect.height*128)};
-  }
-  function draw(from,to) {
+function setupEditorDrawing() {
+  const id=editorLayer;
+  const context=layerCanvases[id].getContext('2d');
+  const within=value=>Math.max(0,Math.min(127,Math.floor(value*128)));
+  let last, previous;
+  function move(point) {
+    const next={x:within(point.x),y:within(point.y)};
+    const start=last ?? next;
+    const size=editorSize, half=Math.floor(size/2);
+    const total=Math.max(1,Math.abs(next.x-start.x),Math.abs(next.y-start.y));
     context.fillStyle=editorColor;
-    const half=Math.floor(editorSize/2), total=Math.max(1,Math.abs(to.x-from.x),Math.abs(to.y-from.y));
     for (let i=0;i<=total;i++) {
-      const x=Math.round(from.x+(to.x-from.x)*i/total)-half;
-      const y=Math.round(from.y+(to.y-from.y)*i/total)-half;
-      if (editorTool==='erase') context.clearRect(x,y,editorSize,editorSize);
-      else context.fillRect(x,y,editorSize,editorSize);
+      const x=Math.round(start.x+(next.x-start.x)*i/total)-half;
+      const y=Math.round(start.y+(next.y-start.y)*i/total)-half;
+      if (editorTool==='erase') context.clearRect(x,y,size,size);
+      else context.fillRect(x,y,size,size);
     }
+    last=next;
     drawEditor();
   }
-  canvas.addEventListener('pointerdown',event=>{
-    if (event.button!==0 || pointer!==null) return;
-    pointer=event.pointerId;
-    canvas.setPointerCapture(pointer);
-    snapshotLayer();
-    last=point(event);
-    draw(last,last);
-  });
-  canvas.addEventListener('pointermove',event=>{
-    if (pointer!==event.pointerId) return;
-    const next=point(event);
-    draw(last,next);
-    last=next;
-  });
-  for (const type of ['pointerup','pointercancel','lostpointercapture']) canvas.addEventListener(type,event=>{
-    if (pointer!==event.pointerId) return;
-    pointer=null;
-    last=null;
-    commitArt();
+  cancelEditorGesture=mountEditorViewport({
+    viewport:$('#pixel-viewport'),stage:$('.pixel-stage',body),controls:$('.studio-zoom',body),
+    camera:editorCamera,tool:()=>editorTool,
+    beginStroke(point) {
+      presetChange++;
+      previous=captureArt([id]);
+      last=null;
+      studioNotice('');
+      move(point);
+    },
+    moveStroke:move,
+    endStroke(commit) {
+      if (commit) rememberArt(previous);
+      else { restoreArt(previous); drawEditor(); }
+      previous=last=null;
+    },
   });
 }
 
@@ -698,12 +807,32 @@ async function applyLayer(reference) {
   const session=editorSession, change=++presetChange;
   const image=await loadImage(reference);
   if (view!=='editor' || !dialog.open || session!==editorSession || change!==presetChange || layerId!==editorLayer) return;
-  snapshotLayer();
+  cancelEditorGesture?.();
+  const previous=captureArt([layerId]);
   const context=layerCanvases[layerId].getContext('2d');
   context.clearRect(0,0,128,128);
   if (image) context.drawImage(image,0,0,128,128);
-  commitArt();
-  drawEditor();
+  rememberArt(previous);
+  studioNotice(reference?'Plantilla aplicada.':'Vaciaste la capa '+layerNames[layerId].toLowerCase()+'.');
+}
+
+function clearEditorArt() {
+  cancelEditorGesture?.();
+  presetChange++;
+  const previous=captureArt(Object.keys(layerNames));
+  for (const layer of Object.values(layerCanvases)) layer.getContext('2d').clearRect(0,0,128,128);
+  rememberArt(previous);
+  studioNotice('Vaciaste todas las capas.');
+}
+
+function undoEditorArt() {
+  cancelEditorGesture?.();
+  presetChange++;
+  const previous=editorUndo.pop();
+  if (!previous) return;
+  restoreArt(previous);
+  saveArt(previous);
+  studioNotice(previous.length>1?'Recuperaste todas las capas.':'Deshiciste el último cambio.');
 }
 
 function renderFriends() {
@@ -955,18 +1084,26 @@ body.addEventListener('click',async event=>{
     if (action==='plate-done') nextCookingStep();
   }
   if (view==='editor') {
-    if (action==='layer') editorLayer=id;
-    if (action==='tool') editorTool=id;
-    if (action==='color') { editorColor=id; editorTool='brush'; }
-    if (action==='solo') solo=!solo;
-    if (action==='grid') grid=!grid;
-    if (action==='preset' || action==='clear-layer') { applyLayer(id ?? null); return; }
-    if (action==='undo' && undo[editorLayer]?.length) {
-      const image=undo[editorLayer].pop();
-      layerCanvases[editorLayer].getContext('2d').putImageData(image,0,0);
-      commitArt();
+    if (action==='layer' && editorLayer!==id) {
+      editorLayer=id;
+      renderEditor();
+      $('[data-action="layer:'+id+'"]',body).focus({ preventScroll:true });
     }
-    renderEditor();
+    if (action==='tool') { cancelEditorGesture?.(); setEditorTool(id); }
+    if (action==='color') { cancelEditorGesture?.(); setEditorColor(id); }
+    if (action==='solo') {
+      solo=!solo;
+      control.setAttribute('aria-pressed',String(solo));
+      drawEditor();
+    }
+    if (action==='grid') {
+      grid=!grid;
+      control.setAttribute('aria-pressed',String(grid));
+      $('.pixel-stage',body).classList.toggle('grid-on',grid);
+    }
+    if (action==='preset' || action==='clear-layer') applyLayer(id ?? null);
+    if (action==='clear-art') clearEditorArt();
+    if (action==='undo') undoEditorArt();
   }
   if (view==='friends') {
     if (action==='create-room') enterRoom();

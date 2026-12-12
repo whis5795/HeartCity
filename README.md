@@ -21,5 +21,6 @@ Abre [http://localhost:3000](http://localhost:3000). Para jugar en la misma Wi-F
 - **WASD** o las flechas para moverte. También puedes tocar el mapa.
 - **E** para hablar o interactuar con algo cercano.
 - **F** para lanzar confeti.
+- En **Personaje**, usa los botones de zoom, la rueda o el gesto de pellizcar. Selecciona **Mover** para desplazar el lienzo.
 
 Las licencias de Nunito y Pixelify Sans están en la carpeta [assets](assets).
