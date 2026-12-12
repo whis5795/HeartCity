@@ -3,7 +3,7 @@ import { createWorld, asset } from './world.js';
 import { districts, fishing, markets, moods } from './expansion.js';
 import { createActivities } from './activities.js';
 import { makeMusic } from './sound.js';
-import { mountEditorViewport } from './editor-viewport.js';
+import { mountEditorViewport, lassoPath, lassoRegion } from './editor-viewport.js';
 
 const $ = (selector,root=document) => root.querySelector(selector);
 const $$ = (selector,root=document) => [...root.querySelectorAll(selector)];
@@ -45,6 +45,9 @@ let editorSession = 0;
 let presetChange = 0;
 const editorUndo = [];
 const editorCamera = { scale: 1, x: .5, y: .5 };
+const editorMirror = { vertical: false, horizontal: false };
+let editorSelection, editorClipboard, pasteAt;
+let toolBeforePaste = 'lasso';
 let cancelEditorGesture;
 let roomItem = -1;
 let kitchenTab = 'recipes';
@@ -613,6 +616,8 @@ function updateAvatar() {
 function leaveEditor() {
   cancelEditorGesture?.();
   cancelEditorGesture=undefined;
+  editorSelection=pasteAt=undefined;
+  if (editorTool==='paste') editorTool=toolBeforePaste;
   if (editorReady) editorSession++;
 }
 
@@ -660,12 +665,112 @@ function studioNotice(message) {
   $('#studio-notice').textContent=message;
 }
 
+function updateStudioTools() {
+  $('#pixel-viewport').dataset.tool=editorTool;
+  for (const control of $$('[data-action^="tool:"]',body)) {
+    control.setAttribute('aria-pressed',String(control.dataset.action==='tool:'+editorTool));
+  }
+  $('[data-action="copy-art"]',body).disabled=!editorSelection;
+  const paste=$('[data-action="paste-art"]',body);
+  paste.disabled=!editorClipboard;
+  paste.setAttribute('aria-pressed',String(editorTool==='paste'));
+  $('.studio-paste-label',paste).textContent=editorTool==='paste'?'Cancelar':'Pegar';
+}
+
+function drawStudioSelection(path=editorSelection?.path) {
+  const overlay=$('#studio-selection');
+  if (!overlay) return;
+  const context=overlay.getContext('2d');
+  context.clearRect(0,0,128,128);
+  if (editorTool==='paste' && pasteAt) {
+    context.globalAlpha=.65;
+    context.drawImage(editorClipboard,pasteAt.x,pasteAt.y);
+    context.globalAlpha=1;
+    path=new Path2D();
+    path.rect(pasteAt.x,pasteAt.y,editorClipboard.width,editorClipboard.height);
+  }
+  if (!path) return;
+  context.strokeStyle='#fff6fc';
+  context.lineWidth=1.3;
+  context.stroke(path);
+  context.strokeStyle='#8a265f';
+  context.lineWidth=.7;
+  context.setLineDash([2,1.5]);
+  context.stroke(path);
+  context.setLineDash([]);
+}
+
 function setEditorTool(tool) {
   editorTool=tool;
-  $('#pixel-viewport').dataset.tool=tool;
-  for (const control of $$('[data-action^="tool:"]',body)) {
-    control.setAttribute('aria-pressed',String(control.dataset.action==='tool:'+tool));
+  if (tool!=='paste') pasteAt=undefined;
+  updateStudioTools();
+  drawStudioSelection();
+}
+
+function copyEditorRegion() {
+  cancelEditorGesture?.();
+  if (!editorSelection) return;
+  const {x,y,width,height,path}=editorSelection;
+  const source=layerCanvases[editorLayer].getContext('2d');
+  const pixels=source.getImageData(x,y,width,height);
+  let hasColor=false;
+  for (let row=0;row<height;row++) {
+    for (let column=0;column<width;column++) {
+      const alpha=(row*width+column)*4+3;
+      if (!source.isPointInPath(path,x+column+.5,y+row+.5,'evenodd')) pixels.data[alpha]=0;
+      if (pixels.data[alpha]) hasColor=true;
+    }
   }
+  if (!hasColor) { studioNotice('La selección no contiene píxeles en esta capa.'); return; }
+  const clipboard=document.createElement('canvas');
+  clipboard.width=width;
+  clipboard.height=height;
+  clipboard.getContext('2d').putImageData(pixels,0,0);
+  editorClipboard=clipboard;
+  updateStudioTools();
+  studioNotice('Copiaste la selección. Puedes pegarla en otra capa.');
+}
+
+function positionEditorPaste(point) {
+  pasteAt={
+    x:Math.max(0,Math.min(128-editorClipboard.width,Math.floor(point.x*128)-Math.floor(editorClipboard.width/2))),
+    y:Math.max(0,Math.min(128-editorClipboard.height,Math.floor(point.y*128)-Math.floor(editorClipboard.height/2))),
+  };
+  drawStudioSelection();
+}
+
+function beginEditorPaste() {
+  if (!editorClipboard || editorTool==='paste') return;
+  cancelEditorGesture?.();
+  toolBeforePaste=editorTool;
+  editorSelection=undefined;
+  setEditorTool('paste');
+  positionEditorPaste(editorCamera);
+  $('#pixel-viewport').focus({ preventScroll:true });
+  studioNotice('Toca el lienzo donde quieras pegar la selección.');
+}
+
+function finishEditorPaste() {
+  if (!pasteAt) return;
+  presetChange++;
+  const previous=captureArt([editorLayer]);
+  layerCanvases[editorLayer].getContext('2d').drawImage(editorClipboard,pasteAt.x,pasteAt.y);
+  setEditorTool(toolBeforePaste);
+  rememberArt(previous);
+  studioNotice('Pegaste la selección en '+layerNames[editorLayer].toLowerCase()+'.');
+}
+
+function cancelEditorPaste() {
+  cancelEditorGesture?.();
+  setEditorTool(toolBeforePaste);
+  studioNotice('');
+}
+
+function toggleEditorMirror(axis, control) {
+  cancelEditorGesture?.();
+  editorMirror[axis]=!editorMirror[axis];
+  control.setAttribute('aria-pressed',String(editorMirror[axis]));
+  $('#pixel-viewport').classList.toggle('mirror-'+axis,editorMirror[axis]);
 }
 
 function setEditorColor(color) {
@@ -674,7 +779,10 @@ function setEditorColor(color) {
   for (const control of $$('.studio-palette button',body)) {
     control.setAttribute('aria-pressed',String(control.dataset.action==='color:'+color));
   }
-  if (editorTool!=='brush') setEditorTool('brush');
+  if (editorTool!=='brush') {
+    cancelEditorGesture?.();
+    setEditorTool('brush');
+  }
 }
 
 function renderEditor() {
@@ -682,7 +790,7 @@ function renderEditor() {
   if (!editorReady) { body.innerHTML='<p>Preparando tu personaje…</p>'; return; }
   const layerLabel=layerNames[editorLayer];
   const layers=Object.entries(layerNames).map(([id,label])=>'<button type="button" data-action="layer:'+id+'" aria-pressed="'+(id===editorLayer)+'">'+label+'</button>').join('');
-  const tools=[['brush','Lápiz','editor-pencil'],['erase','Borrador','editor-eraser'],['pan','Mover','editor-move']]
+  const tools=[['brush','Lápiz','editor-pencil'],['erase','Borrador','editor-eraser'],['pan','Mover','editor-move'],['lasso','Lazo','editor-lasso']]
     .map(([id,label,image])=>'<button type="button" data-action="tool:'+id+'" aria-pressed="'+(id===editorTool)+'">'+icon(image)+label+'</button>').join('');
   const swatches=colors.map(color=>'<button type="button" aria-label="Color '+color+'" data-action="color:'+color+'" style="--swatch:'+color+'" aria-pressed="'+(editorColor===color)+'"></button>').join('');
   const templates=Object.entries(presets[editorLayer]).map(([id,label])=>button(label,'preset:'+id)).join('');
@@ -702,14 +810,28 @@ function renderEditor() {
         </div>
         <div class="studio-toolbar">
           <div class="studio-tools" role="group" aria-label="Herramientas de dibujo">${tools}</div>
-          ${button(icon('editor-undo')+'Deshacer','undo','studio-undo',editorUndo.length===0)}
+          <button type="button" class="studio-undo" data-action="undo" aria-label="Deshacer"${editorUndo.length===0?' disabled':''}>${icon('editor-undo')} <span>Deshacer</span></button>
+        </div>
+        <div class="studio-edit-strip">
+          <div class="studio-selection-tools" role="group" aria-label="Copiar y pegar">
+            <button type="button" data-action="copy-art">${icon('editor-copy')} Copiar</button>
+            <button type="button" data-action="paste-art" aria-pressed="false">${icon('editor-paste')} <span class="studio-paste-label">Pegar</span></button>
+          </div>
+          <div class="studio-mirrors" role="group" aria-label="Espejo del trazo">
+            <span>Espejo</span>
+            <button type="button" data-action="mirror:vertical" aria-pressed="${editorMirror.vertical}" aria-label="Espejo vertical" title="Espejo vertical · izquierda y derecha">↔</button>
+            <button type="button" data-action="mirror:horizontal" aria-pressed="${editorMirror.horizontal}" aria-label="Espejo horizontal" title="Espejo horizontal · arriba y abajo">↕</button>
+          </div>
         </div>
         <div class="studio-palette studio-quick-colors" role="group" aria-label="Paleta de colores">${swatches}</div>
         <div class="studio-board">
-          <div class="pixel-wrap" id="pixel-viewport" tabindex="0" role="group" data-tool="${editorTool}"
+          <div class="pixel-wrap${editorMirror.vertical?' mirror-vertical':''}${editorMirror.horizontal?' mirror-horizontal':''}" id="pixel-viewport" tabindex="0" role="group" data-tool="${editorTool}"
             aria-label="Lienzo del personaje" aria-describedby="studio-zoom-help">
             <div class="pixel-stage${grid?' grid-on':''}">
               <canvas id="pixel-editor" width="128" height="128" aria-label="Dibujo de 128 por 128 píxeles"></canvas>
+              <span class="studio-axis axis-vertical" aria-hidden="true"></span>
+              <span class="studio-axis axis-horizontal" aria-hidden="true"></span>
+              <canvas id="studio-selection" width="128" height="128" aria-hidden="true"></canvas>
             </div>
           </div>
         </div>
@@ -724,8 +846,10 @@ function renderEditor() {
             ${icon('editor-bin')} Borrar todo
           </button>
         </div>
-        <p id="studio-zoom-help" class="studio-hint">Usa la rueda o pellizca para ampliar. Con Mover puedes desplazar el lienzo.</p>
-        <p id="studio-notice" class="studio-notice" role="status"></p>
+        <div class="studio-message">
+          <p id="studio-zoom-help" class="studio-hint">Usa la rueda o pellizca para ampliar. Con Mover puedes desplazar el lienzo.</p>
+          <p id="studio-notice" class="studio-notice" role="status"></p>
+        </div>
       </section>
       <div class="studio-sidebar">
         <section class="studio-panel studio-preview">
@@ -760,6 +884,8 @@ function renderEditor() {
   $('#editor-size').addEventListener('change',event=>{editorSize=Number(event.target.value);});
   $('#custom-color').addEventListener('input',event=>setEditorColor(event.target.value));
   drawEditor();
+  updateStudioTools();
+  drawStudioSelection();
   setupEditorDrawing();
 }
 
@@ -767,37 +893,77 @@ function setupEditorDrawing() {
   const id=editorLayer;
   const context=layerCanvases[id].getContext('2d');
   const within=value=>Math.max(0,Math.min(127,Math.floor(value*128)));
-  let last, previous;
-  function move(point) {
+  const canvasPoint=point=>({x:point.x*128,y:point.y*128});
+  let last, previous, mode, draft;
+
+  function paint(point) {
     const next={x:within(point.x),y:within(point.y)};
     const start=last ?? next;
     const size=editorSize, half=Math.floor(size/2);
     const total=Math.max(1,Math.abs(next.x-start.x),Math.abs(next.y-start.y));
+    const stamp=(x,y)=> {
+      if (mode==='erase') context.clearRect(x,y,size,size);
+      else context.fillRect(x,y,size,size);
+    };
     context.fillStyle=editorColor;
     for (let i=0;i<=total;i++) {
       const x=Math.round(start.x+(next.x-start.x)*i/total)-half;
       const y=Math.round(start.y+(next.y-start.y)*i/total)-half;
-      if (editorTool==='erase') context.clearRect(x,y,size,size);
-      else context.fillRect(x,y,size,size);
+      const mirrorX=128-x-size, mirrorY=128-y-size;
+      stamp(x,y);
+      if (editorMirror.vertical) stamp(mirrorX,y);
+      if (editorMirror.horizontal) stamp(x,mirrorY);
+      if (editorMirror.vertical && editorMirror.horizontal) stamp(mirrorX,mirrorY);
     }
     last=next;
     drawEditor();
   }
+
+  function move(point) {
+    if (mode==='lasso') {
+      const next=canvasPoint(point), previousPoint=draft.at(-1);
+      if (Math.hypot(next.x-previousPoint.x,next.y-previousPoint.y)<.5) return;
+      draft.push(next);
+      drawStudioSelection(lassoPath(draft,false));
+    } else if (mode==='paste') positionEditorPaste(point);
+    else paint(point);
+  }
+
   cancelEditorGesture=mountEditorViewport({
     viewport:$('#pixel-viewport'),stage:$('.pixel-stage',body),controls:$('.studio-zoom',body),
     camera:editorCamera,tool:()=>editorTool,
     beginStroke(point) {
-      presetChange++;
-      previous=captureArt([id]);
-      last=null;
-      studioNotice('');
-      move(point);
+      mode=editorTool;
+      if (mode==='lasso') {
+        draft=[canvasPoint(point)];
+        studioNotice('');
+        drawStudioSelection(lassoPath(draft,false));
+      } else if (mode==='paste') positionEditorPaste(point);
+      else {
+        presetChange++;
+        previous=captureArt([id]);
+        last=null;
+        studioNotice('');
+        paint(point);
+      }
     },
     moveStroke:move,
+    hover(point) {
+      if (editorTool==='paste') positionEditorPaste(point);
+    },
     endStroke(commit) {
-      if (commit) rememberArt(previous);
+      if (mode==='lasso') {
+        if (commit) {
+          editorSelection=lassoRegion(draft,128);
+          updateStudioTools();
+          studioNotice('Selección lista. Pulsa Copiar para guardarla.');
+        }
+        drawStudioSelection();
+      } else if (mode==='paste') {
+        if (commit) finishEditorPaste();
+      } else if (commit) rememberArt(previous);
       else { restoreArt(previous); drawEditor(); }
-      previous=last=null;
+      previous=last=draft=mode=null;
     },
   });
 }
@@ -817,7 +983,11 @@ async function applyLayer(reference) {
 }
 
 function clearEditorArt() {
-  cancelEditorGesture?.();
+  if (editorTool==='paste') cancelEditorPaste();
+  else cancelEditorGesture?.();
+  editorSelection=undefined;
+  updateStudioTools();
+  drawStudioSelection();
   presetChange++;
   const previous=captureArt(Object.keys(layerNames));
   for (const layer of Object.values(layerCanvases)) layer.getContext('2d').clearRect(0,0,128,128);
@@ -1085,11 +1255,22 @@ body.addEventListener('click',async event=>{
   }
   if (view==='editor') {
     if (action==='layer' && editorLayer!==id) {
+      editorSelection=undefined;
       editorLayer=id;
       renderEditor();
       $('[data-action="layer:'+id+'"]',body).focus({ preventScroll:true });
     }
-    if (action==='tool') { cancelEditorGesture?.(); setEditorTool(id); }
+    if (action==='tool') {
+      cancelEditorGesture?.();
+      setEditorTool(id);
+      studioNotice(id==='lasso'?'Rodea la parte de esta capa que quieras copiar.':'');
+    }
+    if (action==='mirror') toggleEditorMirror(id,control);
+    if (action==='copy-art') copyEditorRegion();
+    if (action==='paste-art') {
+      if (editorTool==='paste') cancelEditorPaste();
+      else beginEditorPaste();
+    }
     if (action==='color') { cancelEditorGesture?.(); setEditorColor(id); }
     if (action==='solo') {
       solo=!solo;
@@ -1113,6 +1294,25 @@ body.addEventListener('click',async event=>{
       catch { announce('Código de la sala: '+room.code); }
     }
   }
+});
+
+dialog.addEventListener('keydown',event=>{
+  if (view!=='editor' || !editorReady || event.target.closest('input, textarea, select, [contenteditable]')) return;
+  const key=event.key.toLowerCase();
+  if (event.ctrlKey || event.metaKey) {
+    if (key==='c' && editorSelection) copyEditorRegion();
+    else if (key==='v' && editorClipboard) beginEditorPaste();
+    else return;
+  } else if (key==='escape' && editorTool==='paste') cancelEditorPaste();
+  else if (key==='escape' && editorSelection) {
+    cancelEditorGesture?.();
+    editorSelection=undefined;
+    updateStudioTools();
+    drawStudioSelection();
+    studioNotice('');
+  } else if (key==='enter' && editorTool==='paste' && event.target.id==='pixel-viewport') finishEditorPaste();
+  else return;
+  event.preventDefault();
 });
 
 renderDistricts();

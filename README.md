@@ -22,5 +22,6 @@ Abre [http://localhost:3000](http://localhost:3000). Para jugar en la misma Wi-F
 - **E** para hablar o interactuar con algo cercano.
 - **F** para lanzar confeti.
 - En **Personaje**, usa los botones de zoom, la rueda o el gesto de pellizcar. Selecciona **Mover** para desplazar el lienzo.
+- Rodea una zona con **Lazo** y usa **Copiar** y **Pegar** para duplicarla en cualquier capa. Activa **Espejo** ↔ o ↕ para dibujar y borrar en simetría.
 
 Las licencias de Nunito y Pixelify Sans están en la carpeta [assets](assets).

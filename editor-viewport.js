@@ -4,7 +4,7 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const center = { x: .5, y: .5 };
 const zoomLabel = new Intl.NumberFormat('es', { maximumFractionDigits: 1 });
 
-export function mountEditorViewport({ viewport, stage, controls, camera, tool, beginStroke, moveStroke, endStroke }) {
+export function mountEditorViewport({ viewport, stage, controls, camera, tool, beginStroke, moveStroke, endStroke, hover }) {
   const output = controls.querySelector('output');
   const minus = controls.querySelector('[data-zoom="out"]');
   const plus = controls.querySelector('[data-zoom="in"]');
@@ -80,8 +80,9 @@ export function mountEditorViewport({ viewport, stage, controls, camera, tool, b
   }
 
   function stopPointer(commit) {
-    if (pointer?.mode === 'draw') endStroke(commit);
+    const drawing = pointer?.mode === 'draw';
     pointer = null;
+    if (drawing) endStroke(commit);
     viewport.classList.remove('is-panning');
   }
 
@@ -143,6 +144,7 @@ export function mountEditorViewport({ viewport, stage, controls, camera, tool, b
         return;
       }
     }
+    if (!pointer && !pinch && event.pointerType !== 'touch') hover(artPosition(point));
     if (pointer?.id !== event.pointerId) return;
     if (pointer.mode === 'pan') shift(pointer.last.x - point.x, pointer.last.y - point.y);
     else moveStroke(artPosition({ x:clamp(point.x,0,1), y:clamp(point.y,0,1) }));
@@ -166,4 +168,32 @@ export function mountEditorViewport({ viewport, stage, controls, camera, tool, b
     touches.clear();
     pinch = null;
   };
+}
+
+export function lassoPath(points, closed) {
+  const path = new Path2D();
+  path.moveTo(points[0].x, points[0].y);
+  for (const point of points.slice(1)) path.lineTo(point.x, point.y);
+  if (closed) path.closePath();
+  return path;
+}
+
+export function lassoRegion(points, size) {
+  let minX = size, minY = size, maxX = 0, maxY = 0;
+  for (const point of points) {
+    minX = Math.min(point.x, minX);
+    minY = Math.min(point.y, minY);
+    maxX = Math.max(point.x, maxX);
+    maxY = Math.max(point.y, maxY);
+  }
+  const x = clamp(Math.floor(minX), 0, size - 1);
+  const y = clamp(Math.floor(minY), 0, size - 1);
+  const width = clamp(Math.ceil(maxX) - x, 1, size - x);
+  const height = clamp(Math.ceil(maxY) - y, 1, size - y);
+  if (points.length >= 3 && width > 1 && height > 1) {
+    return { x, y, width, height, path: lassoPath(points, true) };
+  }
+  const path = new Path2D();
+  path.rect(x, y, 1, 1);
+  return { x, y, width: 1, height: 1, path };
 }
